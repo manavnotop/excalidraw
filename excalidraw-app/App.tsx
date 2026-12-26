@@ -37,6 +37,7 @@ import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
 import {
+  bookmarkIcon,
   GithubIcon,
   XBrandIcon,
   DiscordIcon,
@@ -149,6 +150,7 @@ import "./index.scss";
 
 import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
 import { AppSidebar } from "./components/AppSidebar";
+import { openSavedViews } from "./components/SavedViews";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -1151,6 +1153,18 @@ const ExcalidrawWrapper = () => {
                   isOpen: true,
                   type: "collaborationOnly",
                 });
+              },
+            },
+            {
+              label: t("savedViews.title"),
+              category: DEFAULT_CATEGORIES.app,
+              predicate: true,
+              icon: bookmarkIcon,
+              keywords: ["bookmark", "position", "zoom", "scroll", "jump"],
+              perform: () => {
+                if (excalidrawAPI) {
+                  openSavedViews(excalidrawAPI);
+                }
               },
             },
             {
