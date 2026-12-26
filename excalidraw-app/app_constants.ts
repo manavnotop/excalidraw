@@ -53,6 +53,7 @@ export const STORAGE_KEYS = {
   LOCAL_STORAGE_COLLAB: "excalidraw-collab",
   LOCAL_STORAGE_THEME: "excalidraw-theme",
   LOCAL_STORAGE_DEBUG: "excalidraw-debug",
+  LOCAL_STORAGE_SAVED_VIEWS: "excalidraw-saved-views",
   VERSION_DATA_STATE: "version-dataState",
   VERSION_FILES: "version-files",
 

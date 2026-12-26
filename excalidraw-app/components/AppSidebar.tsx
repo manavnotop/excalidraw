@@ -1,10 +1,14 @@
 import { DefaultSidebar, Sidebar, THEME } from "@excalidraw/excalidraw";
 import {
+  bookmarkIcon,
   messageCircleIcon,
   presentationIcon,
 } from "@excalidraw/excalidraw/components/icons";
 import { LinkButton } from "@excalidraw/excalidraw/components/LinkButton";
 import { useUIAppState } from "@excalidraw/excalidraw/context/ui-appState";
+import { useI18n } from "@excalidraw/excalidraw/i18n";
+
+import { SAVED_VIEWS_TAB, SavedViews } from "./SavedViews";
 
 import "./AppSidebar.scss";
 
@@ -66,11 +70,19 @@ const SidebarPromoCopy = (props: SidebarPromoCopyProps) => {
 };
 
 export const AppSidebar = () => {
+  const { t } = useI18n();
   const { theme, openSidebar } = useUIAppState();
 
   return (
     <DefaultSidebar>
       <DefaultSidebar.TabTriggers>
+        <Sidebar.TabTrigger
+          tab={SAVED_VIEWS_TAB}
+          title={t("savedViews.title")}
+          aria-label={t("savedViews.title")}
+        >
+          {bookmarkIcon}
+        </Sidebar.TabTrigger>
         <Sidebar.TabTrigger
           tab="comments"
           style={{ opacity: openSidebar?.tab === "comments" ? 1 : 0.4 }}
@@ -84,6 +96,9 @@ export const AppSidebar = () => {
           {presentationIcon}
         </Sidebar.TabTrigger>
       </DefaultSidebar.TabTriggers>
+      <Sidebar.Tab tab={SAVED_VIEWS_TAB}>
+        <SavedViews />
+      </Sidebar.Tab>
       <Sidebar.Tab tab="comments">
         <div className="app-sidebar-promo-container">
           <div
