@@ -17,9 +17,14 @@ import { vi } from "vitest";
 import type { NormalizedZoomValue } from "@excalidraw/excalidraw/types";
 
 import ExcalidrawApp from "../App";
+import { appJotaiStore } from "../app-jotai";
 import { STORAGE_KEYS } from "../app_constants";
-import { openSavedViews } from "../components/SavedViews";
-import { MAX_SAVED_VIEWS, loadSavedViews } from "../data/savedViews";
+import { openSavedViews, savedViewDraftsAtom } from "../components/SavedViews";
+import {
+  MAX_SAVED_VIEWS,
+  findSavedViewByName,
+  loadSavedViews,
+} from "../data/savedViews";
 
 import type { SavedView } from "../data/savedViews";
 
@@ -92,6 +97,22 @@ describe("loadSavedViews()", () => {
   });
 });
 
+describe("findSavedViewByName()", () => {
+  const views = [createView(1), createView(2)];
+
+  it("ignores case and surrounding spaces only", () => {
+    expect(findSavedViewByName(views, "  aREA 1 ")).toBe(views[0]);
+    expect(findSavedViewByName(views, "Area1")).toBe(undefined);
+    expect(findSavedViewByName(views, "Area 11")).toBe(undefined);
+    expect(findSavedViewByName(views, "")).toBe(undefined);
+  });
+
+  it("can leave out the view that's being renamed", () => {
+    expect(findSavedViewByName(views, "area 1", "view-1")).toBe(undefined);
+    expect(findSavedViewByName(views, "area 2", "view-1")).toBe(views[1]);
+  });
+});
+
 describe("saved views", () => {
   const setView = (scrollX: number, scrollY: number, zoom: number) =>
     API.setAppState({
@@ -151,6 +172,7 @@ describe("saved views", () => {
 
   beforeEach(async () => {
     localStorage.clear();
+    appJotaiStore.set(savedViewDraftsAtom, { newName: "", renames: {} });
     await renderApp();
   });
 
@@ -315,6 +337,187 @@ describe("saved views", () => {
     fireEvent.keyDown(nameInput(), { key: KEYS.ENTER });
     expect(storedNames()).toContain("One too many");
     expect(loadSavedViews().length).toBe(MAX_SAVED_VIEWS);
+  });
+
+  describe("with a name that's taken", () => {
+    const views = [createView(1), createView(2)];
+
+    const alertText = () => screen.getByRole("alert").textContent;
+
+    beforeEach(() => store(views));
+
+    it.each(["Area 1", "area 1", "  AREA 1  "])(
+      "doesn't save %j, says why and keeps what was typed",
+      async (name) => {
+        await openPanel();
+        setView(7, 8, 2);
+        save(name);
+
+        expect(loadSavedViews()).toEqual(views);
+        expect(alertText()).toMatch(
+          /wasn't saved.*already have a view named Area 1.*different name/,
+        );
+        expect(nameInput().value).toBe(name);
+        expect(nameInput()).toHaveFocus();
+
+        save("Area 3");
+        expect(screen.queryByRole("alert")).toBe(null);
+        expect(storedNames()).toEqual(["Area 1", "Area 2", "Area 3"]);
+      },
+    );
+
+    it("keeps a refused name when the sidebar is closed and opened", async () => {
+      await openPanel();
+      save("area 1");
+      API.setAppState({ openSidebar: null });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBe(null));
+      expect((await openPanel()).getAttribute("value")).toBe("area 1");
+    });
+
+    it("skips taken names when naming a view by itself", async () => {
+      store([{ ...createView(1), name: "view 2" }]);
+      await openPanel();
+      // saved in another tab, which this one doesn't know of yet
+      store([...loadSavedViews(), { ...createView(2), name: "View 3" }]);
+      fireEvent.click(screen.getByRole("button", { name: "Save view" }));
+      expect(storedNames()).toEqual(["view 2", "View 3", "View 4"]);
+    });
+
+    it("refuses a name another tab has just taken", async () => {
+      await openPanel();
+      store([...views, createView(3)]);
+      save("area 3");
+      expect(loadSavedViews()).toEqual([...views, createView(3)]);
+      expect(alertText()).toMatch(/already have a view named Area 3/);
+    });
+
+    it.each(["Area 1", " aREA 1 "])(
+      "doesn't rename to %j, says why and keeps what was typed",
+      async (name) => {
+        await openPanel();
+        renameTo("Area 2", name, KEYS.ENTER);
+
+        expect(loadSavedViews()).toEqual(views);
+        expect(alertText()).toMatch(
+          /wasn't renamed.*already have a view named Area 1.*different name/,
+        );
+        const input = screen.getByLabelText<HTMLInputElement>("View name", {
+          selector: "li input",
+        });
+        expect(input.value).toBe(name);
+        expect(input).toHaveFocus();
+
+        // leaving the input doesn't drop it
+        fireEvent.blur(input);
+        expect(input.value).toBe(name);
+
+        fireEvent.change(input, { target: { value: "Area 3" } });
+        expect(screen.queryByRole("alert")).toBe(null);
+        fireEvent.keyDown(input, { key: KEYS.ENTER });
+        expect(storedNames()).toEqual(["Area 1", "Area 3"]);
+      },
+    );
+
+    it("can keep the old name instead", async () => {
+      await openPanel();
+      renameTo("Area 2", "Area 1", KEYS.ENTER);
+      fireEvent.click(screen.getByRole("button", { name: "Keep “Area 2”" }));
+      expect(screen.queryByRole("alert")).toBe(null);
+      await waitFor(() => expect(jumpButton("Area 2")).toHaveFocus());
+      expect(loadSavedViews()).toEqual(views);
+    });
+
+    it("can change the case of a view's own name", async () => {
+      await openPanel();
+      renameTo("Area 2", "AREA 2", KEYS.ENTER);
+      expect(storedNames()).toEqual(["Area 1", "AREA 2"]);
+    });
+
+    it("says so and keeps the name if the sidebar closes while renaming", async () => {
+      await openPanel();
+      fireEvent.click(screen.getByLabelText("Rename: Area 2"));
+      fireEvent.change(screen.getByDisplayValue("Area 2"), {
+        target: { value: "area 1" },
+      });
+      API.setAppState({ openSidebar: null });
+
+      await screen.findByText(/wasn't renamed to/);
+      expect(loadSavedViews()).toEqual(views);
+
+      await openPanel();
+      expect(screen.getByDisplayValue("area 1")).not.toBe(null);
+      expect(alertText()).toMatch(/wasn't renamed/);
+    });
+
+    it("says so too if the input was left before the sidebar closed", async () => {
+      await openPanel();
+      fireEvent.click(screen.getByLabelText("Rename: Area 2"));
+      const input = screen.getByDisplayValue("Area 2");
+      fireEvent.change(input, { target: { value: "area 1" } });
+      // as when pressing the close button
+      fireEvent.blur(input);
+      fireEvent.click(screen.getByTestId("sidebar-close"));
+      await screen.findByText(/wasn't renamed to/);
+      expect(loadSavedViews()).toEqual(views);
+
+      // once is enough
+      API.setAppState({ toast: null });
+      await openPanel();
+      fireEvent.click(screen.getByTestId("sidebar-close"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("sidebar-close")).toBe(null),
+      );
+      expect(h.state.toast).toBe(null);
+    });
+
+    it("says so on phones, which don't show toasts", async () => {
+      mockBoundingClientRect({ width: 390, height: 780 });
+      act(() => h.app.refreshEditorInterface());
+      try {
+        expect(h.app.editorInterface.formFactor).toBe("phone");
+        act(() => openSavedViews(h.app.api));
+        fireEvent.click(await screen.findByLabelText("Rename: Area 2"));
+        fireEvent.change(screen.getByDisplayValue("Area 2"), {
+          target: { value: "area 1" },
+        });
+        API.setAppState({ openSidebar: null });
+        expect((await screen.findByRole("dialog")).textContent).toMatch(
+          /wasn't renamed to area 1/,
+        );
+      } finally {
+        mockBoundingClientRect({ width: 1200, height: 800 });
+      }
+    });
+
+    it("keeps apart what was typed for different views", async () => {
+      store([...views, createView(3)]);
+      await openPanel();
+      renameTo("Area 2", "area 1", KEYS.ENTER);
+      renameTo("Area 3", "Checkout", KEYS.ENTER);
+      expect(storedNames()).toEqual(["Area 1", "Area 2", "Checkout"]);
+      expect(screen.getByDisplayValue("area 1")).not.toBe(null);
+    });
+
+    it("keeps views that already share a name", async () => {
+      const sameNames = [createView(1), { ...createView(2), name: "area 1" }];
+      store(sameNames);
+      await openPanel();
+      expect(loadSavedViews()).toEqual(sameNames);
+      renameTo("area 1", "Area 2", KEYS.ENTER);
+      expect(storedNames()).toEqual(["Area 1", "Area 2"]);
+    });
+  });
+
+  it("keeps the new name of a view if it can't be stored", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    store([createView(1)]);
+    await openPanel();
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    renameTo("Area 1", "Checkout", KEYS.ENTER);
+    await screen.findByText(/Couldn't save your views/);
+    expect(screen.getByDisplayValue("Checkout")).not.toBe(null);
   });
 
   it("counts and keeps the views saved in another tab", async () => {

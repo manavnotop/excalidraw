@@ -26,7 +26,8 @@
     border-radius: var(--border-radius-md);
   }
 
-  .saved-views__limit {
+  .saved-views__notice {
+    box-sizing: border-box;
     margin: 0 0.75rem;
     padding: 0.625rem;
     border-radius: var(--border-radius-md);
@@ -34,6 +35,35 @@
     color: var(--color-text-warning);
     font-size: 0.875rem;
     line-height: 1.4;
+  }
+
+  .saved-views__item .saved-views__notice {
+    flex: 0 0 100%;
+    // or the name to keep, which doesn't wrap, would stretch it
+    min-width: 0;
+    margin: 0.25rem 0;
+  }
+
+  .saved-views__keep {
+    display: block;
+    max-width: 100%;
+    margin-top: 0.25rem;
+    padding: 0.125rem 0;
+    overflow: hidden;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    text-align: start;
+    text-decoration: underline;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .saved-views__taken-name {
+    overflow-wrap: anywhere;
   }
 
   .saved-views__empty {
@@ -66,6 +96,7 @@
   .saved-views__item {
     display: flex;
     flex: 0 0 auto;
+    flex-wrap: wrap;
     align-items: center;
     min-height: 2.25rem;
     border-radius: var(--border-radius-md);

@@ -12,7 +12,10 @@ import { TrashIcon, pencilIcon } from "@excalidraw/excalidraw/components/icons";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { useEffect, useRef, useState } from "react";
 
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import type {
+  AppState,
+  ExcalidrawImperativeAPI,
+} from "@excalidraw/excalidraw/types";
 
 import { appJotaiStore, atom, useAtom } from "../app-jotai";
 import { STORAGE_KEYS } from "../app_constants";
@@ -20,6 +23,7 @@ import {
   MAX_SAVED_VIEWS,
   SAVED_VIEW_NAME_MAX_LENGTH,
   createSavedView,
+  findSavedViewByName,
   loadSavedViews,
   updateSavedViews,
 } from "../data/savedViews";
@@ -74,43 +78,66 @@ const isControlKey = (key: string) =>
   key === KEYS.BACKSPACE ||
   isArrowKey(key);
 
-const RenameInput = ({
-  name,
-  onDone,
-}: {
+type RenameDraft = Readonly<{
   name: string;
-  /** null if nothing should change */
-  onDone: (name: string | null, trigger: "keyboard" | "blur") => void;
+  /** if the name was taken when trying to store it */
+  isRefused: boolean;
+  /** if that was said after the panel closed */
+  isNotified?: boolean;
+}>;
+
+/**
+ * What was typed but isn't stored yet. Kept outside of the panel, so that it's
+ * still there after the sidebar was closed.
+ */
+export const savedViewDraftsAtom = atom<{
+  newName: string;
+  renames: Readonly<Record<SavedView["id"], RenameDraft | undefined>>;
+}>({ newName: "", renames: {} });
+
+const setRenameDraft = (id: SavedView["id"], draft: RenameDraft | undefined) =>
+  appJotaiStore.set(savedViewDraftsAtom, (drafts) => ({
+    ...drafts,
+    renames: { ...drafts.renames, [id]: draft },
+  }));
+
+type RenameTrigger = "keyboard" | "blur" | "close";
+
+const RenameInput = ({
+  value,
+  isRefused,
+  onChange,
+  onCommit,
+  onCancel,
+}: {
+  value: string;
+  isRefused: boolean;
+  onChange: (value: string) => void;
+  onCommit: (trigger: RenameTrigger) => void;
+  onCancel: () => void;
 }) => {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const isDoneRef = useRef(false);
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
 
-  const finish: typeof onDone = (newName, trigger) => {
-    if (!isDoneRef.current) {
-      isDoneRef.current = true;
-      onDone(newName, trigger);
-    }
-  };
-
-  const commit = (input: HTMLInputElement, trigger: "keyboard" | "blur") => {
-    const newName = input.value.trim();
-    finish(newName && newName !== name ? newName : null, trigger);
-  };
-
-  const commitRef = useRef(commit);
-  commitRef.current = commit;
+  // a refused name is still here when the panel is opened again: don't take
+  // the focus then
+  const shouldFocusRef = useRef(!isRefused);
 
   useEffect(() => {
     const input = inputRef.current!;
-    input.focus();
-    input.select();
+    if (shouldFocusRef.current) {
+      input.focus();
+      input.select();
+    }
 
     return () => {
-      // a press outside of the sidebar closes it before the input gets blurred
-      if (input.value !== input.defaultValue) {
-        commitRef.current(input, "blur");
+      // a press outside of the sidebar closes it before the input gets
+      // blurred. (Still connected if StrictMode only simulates an unmount.)
+      if (!input.isConnected) {
+        onCommitRef.current("close");
       }
     };
   }, []);
@@ -120,21 +147,23 @@ const RenameInput = ({
       ref={inputRef}
       type="text"
       className="saved-views__input"
-      defaultValue={name}
+      value={value}
       maxLength={SAVED_VIEW_NAME_MAX_LENGTH}
       aria-label={t("savedViews.name")}
-      onBlur={(event) => commit(event.currentTarget, "blur")}
+      aria-invalid={isRefused}
+      onChange={(event) => onChange(event.target.value)}
+      onBlur={() => onCommit("blur")}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
           return;
         }
         if (event.key === KEYS.ENTER) {
           event.preventDefault();
-          commit(event.currentTarget, "keyboard");
+          onCommit("keyboard");
         } else if (event.key === KEYS.ESCAPE) {
           // cancel the rename only, instead of closing the sidebar
           event.stopPropagation();
-          finish(null, "keyboard");
+          onCancel();
         }
       }}
     />
@@ -148,10 +177,9 @@ export const SavedViews = () => {
   const { container } = useExcalidrawContainer();
 
   const [views, setViews] = useState(loadSavedViews);
-  const [newName, setNewName] = useState("");
-  const [renamedId, setRenamedId] = useState<SavedView["id"] | null>(null);
+  const [{ newName, renames }, setDrafts] = useAtom(savedViewDraftsAtom);
   const [viewToDelete, setViewToDelete] = useState<SavedView | null>(null);
-  /** whether the last save was refused because of `MAX_SAVED_VIEWS` */
+  /** because of `MAX_SAVED_VIEWS`, or as the name is taken */
   const [isSaveRefused, setIsSaveRefused] = useState(false);
 
   const newNameRef = useRef<HTMLInputElement>(null);
@@ -188,12 +216,25 @@ export const SavedViews = () => {
     return null;
   }
 
+  /** for what the panel can't show itself */
+  const notify = (
+    message: React.ReactNode,
+    toastOptions?: Omit<NonNullable<AppState["toast"]>, "message">,
+  ) => {
+    if (editorInterface.formFactor === "phone") {
+      // toasts aren't rendered on phones
+      excalidrawAPI.updateScene({ appState: { errorMessage: message } });
+    } else {
+      excalidrawAPI.setToast({ message, ...toastOptions });
+    }
+  };
+
   const update = (updater: Parameters<typeof updateSavedViews>[0]) => {
     const nextViews = updateSavedViews(updater);
     if (nextViews) {
       setViews(nextViews);
     } else {
-      excalidrawAPI.setToast({ message: t("savedViews.storeError") });
+      notify(t("savedViews.storeError"));
     }
     return !!nextViews;
   };
@@ -208,24 +249,37 @@ export const SavedViews = () => {
     });
   };
 
-  const names = new Set(views.map((view) => view.name));
-  let number = views.length + 1;
-  while (names.has(t("savedViews.defaultName", { number }))) {
-    number++;
-  }
-  const defaultName = t("savedViews.defaultName", { number });
+  const setNewName = (newName: string) =>
+    setDrafts((drafts) => ({ ...drafts, newName }));
+
+  const getDefaultName = (views: readonly SavedView[]) => {
+    let number = views.length + 1;
+    while (
+      findSavedViewByName(views, t("savedViews.defaultName", { number }))
+    ) {
+      number++;
+    }
+    return t("savedViews.defaultName", { number });
+  };
+
+  const isFull = views.length >= MAX_SAVED_VIEWS;
+  const viewWithNewName = findSavedViewByName(views, newName);
 
   const saveCurrentView = () => {
     // what's stored counts, as another tab may have saved views too
     const storedViews = loadSavedViews();
-    if (storedViews.length >= MAX_SAVED_VIEWS) {
+    if (
+      storedViews.length >= MAX_SAVED_VIEWS ||
+      findSavedViewByName(storedViews, newName)
+    ) {
       setViews(storedViews);
       setIsSaveRefused(true);
+      newNameRef.current?.focus();
       return;
     }
 
     const view = createSavedView(
-      newName.trim() || defaultName,
+      newName.trim() || getDefaultName(storedViews),
       excalidrawAPI.getAppState(),
     );
     if (update((views) => [...views, view])) {
@@ -234,6 +288,62 @@ export const SavedViews = () => {
       setTimeout(() => {
         listRef.current?.lastElementChild?.scrollIntoView({ block: "nearest" });
       });
+    }
+  };
+
+  const renameView = (view: SavedView, trigger: RenameTrigger) => {
+    // from the store, as it's already gone if this is called once more by the
+    // input being removed
+    const draft = appJotaiStore.get(savedViewDraftsAtom).renames[view.id];
+    if (!draft) {
+      return;
+    }
+
+    const name = draft.name.trim();
+    const storedViews = loadSavedViews();
+    const isStored = storedViews.some(({ id }) => id === view.id);
+
+    if (name && name !== view.name && isStored) {
+      if (findSavedViewByName(storedViews, name, view.id)) {
+        setViews(storedViews);
+        const shouldNotify = trigger === "close" && !draft.isNotified;
+        setRenameDraft(view.id, {
+          name: draft.name,
+          isRefused: true,
+          isNotified: draft.isNotified || shouldNotify,
+        });
+        if (shouldNotify) {
+          notify(
+            <Trans
+              i18nKey="savedViews.renameRefusedOnClose"
+              name={<strong className="saved-views__taken-name">{name}</strong>}
+            />,
+            {
+              closable: true,
+              duration: 8000,
+              action: {
+                label: t("savedViews.title"),
+                onClick: () => openSavedViews(excalidrawAPI),
+              },
+            },
+          );
+        }
+        return;
+      }
+
+      const isRenamed = update((views) =>
+        views.map((_view) =>
+          _view.id === view.id ? { ..._view, name } : _view,
+        ),
+      );
+      if (!isRenamed) {
+        return;
+      }
+    }
+
+    setRenameDraft(view.id, undefined);
+    if (trigger === "keyboard") {
+      focusView(views.indexOf(view));
     }
   };
 
@@ -252,10 +362,16 @@ export const SavedViews = () => {
           type="text"
           className="saved-views__input"
           value={newName}
-          placeholder={defaultName}
+          placeholder={getDefaultName(views)}
           maxLength={SAVED_VIEW_NAME_MAX_LENGTH}
           aria-label={t("savedViews.name")}
-          onChange={(event) => setNewName(event.target.value)}
+          aria-invalid={isSaveRefused && !isFull && !!viewWithNewName}
+          onChange={(event) => {
+            setNewName(event.target.value);
+            if (!isFull) {
+              setIsSaveRefused(false);
+            }
+          }}
           onKeyDown={(event) => {
             if (event.key === KEYS.ENTER && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -266,9 +382,20 @@ export const SavedViews = () => {
         <FilledButton label={t("savedViews.save")} onClick={saveCurrentView} />
       </div>
 
-      {isSaveRefused && views.length >= MAX_SAVED_VIEWS && (
-        <div className="saved-views__limit" role="alert">
-          {t("savedViews.limitReached", { max: MAX_SAVED_VIEWS })}
+      {isSaveRefused && (isFull || viewWithNewName) && (
+        <div className="saved-views__notice" role="alert">
+          {isFull ? (
+            t("savedViews.limitReached", { max: MAX_SAVED_VIEWS })
+          ) : (
+            <Trans
+              i18nKey="savedViews.saveRefused"
+              name={
+                <strong className="saved-views__taken-name">
+                  {viewWithNewName!.name}
+                </strong>
+              }
+            />
+          )}
         </div>
       )}
 
@@ -285,71 +412,106 @@ export const SavedViews = () => {
           className="saved-views__list"
           aria-label={t("savedViews.title")}
         >
-          {views.map((view, index) => (
-            <li key={view.id} className="saved-views__item">
-              {renamedId === view.id ? (
-                <RenameInput
-                  name={view.name}
-                  onDone={(name, trigger) => {
-                    setRenamedId(null);
-                    if (name) {
-                      update((views) =>
-                        views.map((_view) =>
-                          _view.id === view.id ? { ..._view, name } : _view,
-                        ),
-                      );
-                    }
-                    if (trigger === "keyboard") {
-                      focusView(index);
-                    }
-                  }}
-                />
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="saved-views__jump"
-                    title={view.name}
-                    onClick={(event) => {
-                      jumpToView(excalidrawAPI, view);
-                      if (editorInterface.formFactor === "phone") {
-                        // the sidebar covers most of the canvas
-                        excalidrawAPI.toggleSidebar({
-                          name: DEFAULT_SIDEBAR.name,
-                          force: false,
-                        });
+          {views.map((view, index) => {
+            const draft = renames[view.id];
+            const viewWithDraftName =
+              draft?.isRefused &&
+              findSavedViewByName(views, draft.name, view.id);
+
+            return (
+              <li key={view.id} className="saved-views__item">
+                {draft ? (
+                  <>
+                    <RenameInput
+                      value={draft.name}
+                      isRefused={!!viewWithDraftName}
+                      onChange={(name) =>
+                        setRenameDraft(view.id, { name, isRefused: false })
                       }
-                      // back to the canvas, unless clicked with the keyboard
-                      if (event.detail > 0) {
-                        container?.focus();
+                      onCommit={(trigger) => renameView(view, trigger)}
+                      onCancel={() => {
+                        setRenameDraft(view.id, undefined);
+                        focusView(index);
+                      }}
+                    />
+                    {viewWithDraftName && (
+                      <div className="saved-views__notice" role="alert">
+                        <Trans
+                          i18nKey="savedViews.renameRefused"
+                          name={
+                            <strong className="saved-views__taken-name">
+                              {viewWithDraftName.name}
+                            </strong>
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="saved-views__keep"
+                          onClick={() => {
+                            setRenameDraft(view.id, undefined);
+                            focusView(index);
+                          }}
+                        >
+                          <Trans
+                            i18nKey="savedViews.keepName"
+                            name={view.name}
+                          />
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="saved-views__jump"
+                      title={view.name}
+                      onClick={(event) => {
+                        jumpToView(excalidrawAPI, view);
+                        if (editorInterface.formFactor === "phone") {
+                          // the sidebar covers most of the canvas
+                          excalidrawAPI.toggleSidebar({
+                            name: DEFAULT_SIDEBAR.name,
+                            force: false,
+                          });
+                        }
+                        // back to the canvas, unless clicked with the keyboard
+                        if (event.detail > 0) {
+                          container?.focus();
+                        }
+                      }}
+                    >
+                      <span className="saved-views__name">{view.name}</span>
+                      <span className="saved-views__zoom">
+                        {Math.round(view.zoom * 100)}%
+                      </span>
+                    </button>
+                    <Button
+                      className="saved-views__action"
+                      title={t("savedViews.rename")}
+                      aria-label={`${t("savedViews.rename")}: ${view.name}`}
+                      onSelect={() =>
+                        setRenameDraft(view.id, {
+                          name: view.name,
+                          isRefused: false,
+                        })
                       }
-                    }}
-                  >
-                    <span className="saved-views__name">{view.name}</span>
-                    <span className="saved-views__zoom">
-                      {Math.round(view.zoom * 100)}%
-                    </span>
-                  </button>
-                  <Button
-                    className="saved-views__action"
-                    title={t("savedViews.rename")}
-                    aria-label={`${t("savedViews.rename")}: ${view.name}`}
-                    onSelect={() => setRenamedId(view.id)}
-                  >
-                    {pencilIcon}
-                  </Button>
-                  <Button
-                    className="saved-views__action"
-                    title={t("savedViews.delete")}
-                    aria-label={`${t("savedViews.delete")}: ${view.name}`}
-                    onSelect={() => setViewToDelete(view)}
-                  >
-                    {TrashIcon}
-                  </Button>
-                </>
-              )}
-            </li>
-          ))}
+                    >
+                      {pencilIcon}
+                    </Button>
+                    <Button
+                      className="saved-views__action"
+                      title={t("savedViews.delete")}
+                      aria-label={`${t("savedViews.delete")}: ${view.name}`}
+                      onSelect={() => setViewToDelete(view)}
+                    >
+                      {TrashIcon}
+                    </Button>
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 

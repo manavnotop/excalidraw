@@ -103,6 +103,21 @@ export const updateSavedViews = (
   }
 };
 
+const getNameKey = (name: string) => name.trim().toLowerCase();
+
+/** Finds the view a name is taken by, ignoring case and surrounding spaces. */
+export const findSavedViewByName = (
+  views: readonly SavedView[],
+  name: string,
+  /** the view being renamed, which may keep its own name */
+  exceptId?: SavedView["id"],
+) => {
+  const key = getNameKey(name);
+  return views.find(
+    (view) => view.id !== exceptId && getNameKey(view.name) === key,
+  );
+};
+
 export const createSavedView = (
   name: string,
   { scrollX, scrollY, zoom }: Pick<AppState, "scrollX" | "scrollY" | "zoom">,

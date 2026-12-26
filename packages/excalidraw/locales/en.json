@@ -251,6 +251,10 @@
     "deleteTitle": "Delete saved view",
     "deleteConfirm": "{{name}} will be deleted. The drawing itself won't change.",
     "limitReached": "This view wasn't saved. You already have {{max}} saved views, the most this browser can keep. Delete one you no longer need, then save again.",
+    "saveRefused": "This view wasn't saved. You already have a view named {{name}}. Type a different name, then save again.",
+    "renameRefused": "This view wasn't renamed. You already have a view named {{name}}. Type a different name, or keep the old one.",
+    "renameRefusedOnClose": "The view wasn't renamed to {{name}}, as another view already has that name. What you typed is kept.",
+    "keepName": "Keep “{{name}}”",
     "storeError": "Couldn't save your views. The browser storage may be full or blocked."
   },
   "buttons": {
